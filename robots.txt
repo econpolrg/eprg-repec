@@ -1,0 +1,3 @@
+User-agent: *
+Allow: /
+Sitemap: https://econpolrg.github.io/eprg-repec/sitemap.xml
