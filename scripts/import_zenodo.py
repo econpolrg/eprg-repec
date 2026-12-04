@@ -22,6 +22,13 @@ from bs4 import BeautifulSoup
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
+if __package__:
+    from . import scholar_pages
+    from .sync_wordpress import creator_orcid
+else:
+    import scholar_pages
+    from sync_wordpress import creator_orcid
+
 ROOT = Path("RePEc/gvn/eprgwp")
 HANDLE_PREFIX = "RePEc:gvn:eprgwp:"
 ZENODO_ENDPOINT = "https://zenodo.org/api/records"
@@ -336,6 +343,7 @@ def generate_paper(record: dict, number: int, year: int) -> tuple[str, str]:
     if published:
         lines.append("Creation-Date: " + published[:10])
     lines.append(f"Number: {number}/{year}")
+    lines.append("Abstract-URL: " + scholar_pages.BASE + scholar_pages.paper_path(number, year))
 
     jel, keywords = jel_and_keywords(meta)
     if jel:
@@ -416,6 +424,7 @@ def generate_missing_file_paper(
 
     lines.append(f"Number: {number}/{year}")
 
+    lines.append("Abstract-URL: " + scholar_pages.BASE + scholar_pages.paper_path(number, year))
     handle = f"{HANDLE_PREFIX}{number}{year}"
     lines.append("Handle: " + handle)
 
@@ -498,6 +507,8 @@ def save_index(years: list[int]) -> None:
 def main() -> None:
     records = read_zenodo_records()
     per_year: dict[int, dict[str, str]] = {}
+    pages = {}
+    imported_missing_files = 0
     imported = 0
     missing_numbers = []
     used_handles: dict[str, str] = {}
@@ -519,11 +530,21 @@ def main() -> None:
             per_year[year] = load_existing(year)
         template = preserve_manual_edits(per_year[year].get(handle), template)
         per_year[year][handle] = template
+        authors = []
+        for creator in record["metadata"]["creators"]:
+            fields = dict(line.split(": ", 1) for line in creator_lines(creator))
+            if "Author-Name" not in fields:
+                continue
+            name = fields["Author-Name"]
+            citation = name
+            if fields.get("Author-Name-Last"):
+                citation = fields["Author-Name-Last"] + ", " + fields["Author-Name-First"]
+            authors.append((citation, name, creator_orcid(creator)))
+        pages[number, year] = scholar_pages.render_paper(template, record, authors, number, year)
         imported += 1
         jel, _ = jel_and_keywords(record.get("metadata") or {})
         print(f"IMPORT {number}/{year} (Zenodo {record.get('id')}; JEL: {', '.join(jel) or 'not supplied'}) — {title}")
 
-        imported_missing_files = 0
 
     for identity, metadata in MISSING_WORKING_PAPERS.items():
         status = metadata.get("status")
@@ -564,6 +585,8 @@ def main() -> None:
         )
         per_year[year][handle] = template
 
+        authors = [(name, name, None) for name in extract_names(template)]
+        pages[number, year] = scholar_pages.render_paper(template, {}, authors, number, year)
         imported_missing_files += 1
 
         print(
@@ -585,6 +608,7 @@ def main() -> None:
         )
     years = [int(p.stem) for p in ROOT.glob("20??.redif")]
     save_index(years)
+    scholar_pages.write_site(pages)
     print(
     f"Imported {imported} of {len(records)} published EPRG Zenodo records"
         )
