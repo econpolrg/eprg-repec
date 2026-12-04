@@ -12,6 +12,9 @@ on:
     branches: [main]
     paths:
       - 'scripts/import_zenodo.py'
+      - 'scripts/scholar_pages.py'
+      - 'tests/test_scholar_pages.py'
+      - 'metadata/missing_working_papers.json'
       - 'scripts/sync_wordpress.py'
       - 'scripts/audit_zenodo_numbering.py'
       - 'scripts/validate_repec.py'
@@ -62,7 +65,7 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add RePEc/gvn/eprgwp/
+          git add RePEc/gvn/eprgwp/ papers/ index.html sitemap.xml robots.txt
 
           if ! git diff --cached --quiet; then
             git commit -m "Synchronize EPRG RePEc metadata from Zenodo"
@@ -74,7 +77,8 @@ jobs:
       - name: Package metadata site
         run: |
           mkdir -p _site
-          cp index.html _site/index.html
+          cp index.html sitemap.xml robots.txt _site/
+          cp -R papers _site/papers
           cp -R RePEc _site/RePEc
           touch _site/.nojekyll
 
@@ -132,6 +136,10 @@ jobs:
               "$root$item"
           done
 
+          site="https://econpolrg.github.io/eprg-repec"
+          for path in index.html sitemap.xml robots.txt papers/126-2026.html; do
+            curl --fail --silent --show-error --retry 8 --retry-all-errors "$site/$path" -o /dev/null
+          done
           echo "All RePEc archive URLs are publicly accessible"
 
   sync-wordpress:
