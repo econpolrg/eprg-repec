@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import difflib
+import json
 from dataclasses import dataclass
 from datetime import date
 from html import escape, unescape
@@ -47,6 +48,8 @@ class Paper:
     publication_date: date
     pdf_url: str
     orcids: tuple[str | None, ...] = ()
+
+    abstract_url: str = ""
 
     @property
     def identity(self) -> tuple[int, int]:
@@ -105,7 +108,7 @@ def collect_papers(directory: Path = REPEC_DIRECTORY) -> dict[tuple[int, int], P
                 raise ValueError(f"Incomplete published paper {number_value}")
             paper = Paper(
                 number, year, title, authors, date.fromisoformat(published),
-                pdf_link(f["File-URL"][0]),
+                pdf_link(f["File-URL"][0]), abstract_url=(f.get("Abstract-URL") or [""])[0],
             )
             if paper.identity in papers:
                 raise ValueError(f"Duplicate ReDIF identity {number_value}")
@@ -153,7 +156,7 @@ def make_row(p: Paper) -> str:
     display_date = f"{dt.day}&nbsp;{MONTHS_EN[dt.month - 1]}&nbsp;{dt.year}"
     return (
         f"<tr><td>{p.number:02d}/{p.year}</td><td>{display_date}</td>"
-        f'<td><strong><a href="{escape(p.pdf_url, quote=True)}">'
+        f'<td><strong><a href="{escape(p.abstract_url or p.pdf_url, quote=True)}">'
         f"{escape(p.title)}</a></strong><br>"
         '<span style="font-size:0.875em" '
         f'class="has-inline-color has-medium-gray-color">{author_markup(p)}</span>'
@@ -266,7 +269,23 @@ def backfill_existing_orcids(
     return raw, updated
 
 
-def merge_into_page(raw: str, papers: dict[tuple[int, int], Paper]) -> tuple[str, list[Paper]]:
+def historical_title_urls(papers):
+    gaps = json.loads(Path("metadata/missing_working_papers.json").read_text(encoding="utf-8"))
+    urls = {}
+    for identity, metadata in gaps.items():
+        number, year = map(int, identity.split("/"))
+        if metadata["status"] == "missing_file":
+            relative = f"papers/{number}-{year}.html"
+            if Path(relative).is_file():
+                urls[number, year] = "https://econpolrg.github.io/eprg-repec/" + relative
+        elif metadata["status"] == "renumbered":
+            canonical = papers.get((metadata["canonical_number"], metadata["canonical_year"]))
+            if canonical:
+                urls[number, year] = canonical.abstract_url
+    return urls
+
+
+def merge_into_page(raw: str, papers: dict[tuple[int, int], Paper], historical_urls=None) -> tuple[str, list[Paper]]:
     tables = list(BLOCK.finditer(raw))
     if len(tables) != 1:
         raise ValueError(f"Expected one Gutenberg table block; got {len(tables)}")
@@ -283,6 +302,7 @@ def merge_into_page(raw: str, papers: dict[tuple[int, int], Paper]) -> tuple[str
 
     existing: list[tuple[tuple[int, int], int]] = []
     found: set[tuple[int, int]] = set()
+    edits = {}
     for row in rows:
         first_cell = CELL.search(row.group())
         m = IDENTITY.fullmatch(
@@ -295,10 +315,32 @@ def merge_into_page(raw: str, papers: dict[tuple[int, int], Paper]) -> tuple[str
             raise ValueError(f"Duplicate working-paper row {key}")
         found.add(key)
         existing.append((key, row.start()))
+        paper = papers.get(key)
+        abstract_url = paper.abstract_url if paper else (historical_urls or {}).get(key)
+        if abstract_url:
+            cells = list(CELL.finditer(row.group()))
+            if len(cells) != 3:
+                raise ValueError(f"Unexpected cells for {key}")
+            cell = cells[2]
+            title = re.match(r'(\s*<strong\b[^>]*>\s*)(.*?)(</strong>)', cell.group(1), re.S)
+            if not title:
+                raise ValueError(f"Unexpected title markup for {key}")
+            markup = title.group(2)
+            url = escape(abstract_url, quote=True)
+            if re.match(r'<a\b', markup, re.I):
+                revised, count = re.subn(r"""^(<a\b[^>]*?\shref\s*=\s*)(["'])(.*?)\2""",
+                                         lambda m: m[1] + m[2] + url + m[2], markup, count=1, flags=re.I)
+                if not count:
+                    raise ValueError(f"Missing title href for {key}")
+            else:
+                revised = f'<a href="{url}">{markup}</a>'
+            if revised != markup:
+                pos = row.start() + cell.start(1) + title.start(2)
+                edits[pos] = (len(markup), revised)
 
     missing = [p for key, p in papers.items() if key not in found]
     missing.sort(key=lambda p: p.identity, reverse=True)
-    if not missing:
+    if not missing and not edits:
         return raw, []
 
     # Insert only new rows. Everything else, including manually corrected
@@ -311,11 +353,12 @@ def merge_into_page(raw: str, papers: dict[tuple[int, int], Paper]) -> tuple[str
         )
         insertions.setdefault(offset, []).append(make_row(paper))
     modified_body = existing_body
-    for offset in sorted(insertions, reverse=True):
+    for offset in sorted(set(insertions) | set(edits), reverse=True):
+        length, replacement = edits.get(offset, (0, ""))
         modified_body = (
             modified_body[:offset]
-            + "".join(insertions[offset])
-            + modified_body[offset:]
+            + "".join(insertions.get(offset, [])) + replacement
+            + modified_body[offset + length:]
         )
     start = table.start() + body.start("rows")
     end = table.start() + body.end("rows")
@@ -395,9 +438,10 @@ def sync(dry_run: bool = False) -> None:
                     for name, oid in zip(papers[key].authors, papers[key].orcids)
                 )
             )
-        updated, additions = merge_into_page(source, papers)
+        historical_urls = historical_title_urls(papers)
+        updated, additions = merge_into_page(source, papers, historical_urls)
         updated, repaired = backfill_existing_orcids(updated, papers)
-        if not additions and not repaired:
+        if updated == source:
             print("WordPress: all published Zenodo papers are already listed")
             return
         if additions:
@@ -424,11 +468,11 @@ def sync(dry_run: bool = False) -> None:
         )
         response.raise_for_status()
         confirmed = get_page(session)
-        _, remaining = merge_into_page(confirmed["content"]["raw"], papers)
+        checked, remaining = merge_into_page(confirmed["content"]["raw"], papers, historical_urls)
         _, repairs_remaining = backfill_existing_orcids(
             confirmed["content"]["raw"], papers
         )
-        if remaining or repairs_remaining:
+        if checked != confirmed["content"]["raw"] or remaining or repairs_remaining:
             raise RuntimeError("WordPress update did not persist all new entries/ORCIDs")
         print(f"WordPress: inserted {len(additions)} paper(s) and repaired "
               f"{len(repaired)} ORCID row(s) on page {WORDPRESS_PAGE_ID}")
