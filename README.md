@@ -43,7 +43,9 @@ Check that https://econpolrg.github.io/eprg-repec/RePEc/gvn/ lists the archive, 
 
 ## Publish newly indexed papers on econpolrg.com
 
-The same scheduled workflow now also synchronizes the [Working Papers catalogue](https://econpolrg.com/working-papers/) (WordPress page ID `19`). The validated ReDIF metadata supplies each paper's number, year, date, title, author names and Zenodo PDF URL. The integration inserts **only missing numbered entries**, in descending series order; it does not re-create or edit any existing row or other Gutenberg blocks. Existing manually curated text and ORCID icons remain unchanged. Documented missing-file papers are not added without a PDF link.
+The same scheduled workflow now also synchronizes the [Working Papers catalogue](https://econpolrg.com/working-papers/) (WordPress page ID `19`). Each scheduled or manual run rebuilds the catalogue in `index.html`, one landing page per paper in `papers/`, `sitemap.xml` and `robots.txt`. Each Zenodo-backed page exposes Highwire citation metadata and links to the publication DOI for full text. Manuscript language comes from the paper record independently of the English-first abstract selection. ReDIF includes the landing page in `Abstract-URL`, and its `File-URL` is the Zenodo file. The historical archive remains available at `RePEc/gvn/`.
+
+After deployment, WordPress uses these same abstract URLs for new and existing paper titles. Other row content and Gutenberg blocks retain their editorial formatting. Documented missing-file papers have bibliographic pages only. Existing rows for renumbered papers point to their canonical number. Withdrawn papers have no generated page.
 
 WordPress requires authentication to modify a published page. This WordPress.com *Simple* site uses the posts-scoped classic API endpoint `https://public-api.wordpress.com/rest/v1.1/sites/52860594/posts/19` (with `context=edit` for raw Gutenberg markup). This avoids the modern `wp/v2` pages endpoint, which requires the broader OAuth `global` scope on this account. A connected WordPress ChatGPT session cannot be reused as an unattended GitHub Actions credential.
 
@@ -53,7 +55,7 @@ WordPress requires authentication to modify a published page. This WordPress.com
 2. In GitHub, open `econpolrg/eprg-repec` → **Settings** → **Secrets and variables** → **Actions** → **New repository secret**. Name it exactly `WORDPRESS_ACCESS_TOKEN` and paste the OAuth bearer access token.
 3. In GitHub Actions, manually run `Import EPRG papers from Zenodo`, and check the `sync-wordpress` job log. It should report either no new papers or the identities inserted. The next scheduled run checks again automatically.
 
-Without this secret, the WordPress step **skips safely** while the existing RePEc import and GitHub Pages publication continue to work. Do not paste OAuth tokens into source code, commit messages, public issues or this README.
+Without this secret, the WordPress job reports a configuration error while the existing RePEc import and GitHub Pages publication continue to work. Do not paste OAuth tokens into source code, commit messages, public issues or this README.
 
 The integration checks Zenodo **every six hours** via GitHub Actions. It updates WordPress only after RePEc generation, GitHub Pages publication and live URL validation all succeed. New papers appear when a scheduled/manual run executes successfully; the process is polling rather than an instantaneous Zenodo webhook.
 
