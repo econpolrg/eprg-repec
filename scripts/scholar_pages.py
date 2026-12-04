@@ -6,8 +6,10 @@ from xml.etree import ElementTree as ET
 
 BASE = "https://econpolrg.github.io/eprg-repec/"
 INSTITUTION = "Economics and Politics Research Group (EPRG), University of Brasília"
-# Verified English-language papers whose legacy records omit the language.
+# Record-specific fallbacks when the deposit omits its manuscript language.
 LANGUAGE_FALLBACK = dict.fromkeys(("23484998", "23484449", "23537234", "23484849", "23541645"), "en")
+LANGUAGE_FALLBACK["24323016"] = "pt"
+HISTORICAL_LANGUAGES = {(10, 2013): "pt", (104, 2021): "pt", (114, 2024): "en"}
 
 
 def paper_path(number, year):
@@ -44,7 +46,11 @@ def render_paper(template, record, authors, number, year):
     url = BASE + paper_path(number, year)
     published = fields.get("Creation-Date", "")
     doi = fields.get("DOI", "")
-    language = paper_language(record)
+    language = paper_language(record) or HISTORICAL_LANGUAGES.get((number, year), "")
+    if not record:
+        # The historical catalogue stores these personal names in display order.
+        authors = [(f"{name.rsplit(\x27 \x27, 1)[1]}, {name.rsplit(\x27 \x27, 1)[0]}" if " " in name else name, name, oid)
+                   for _, name, oid in authors]
     tags = [("title", title), *(("author", citation) for citation, _, _ in authors),
             ("publication_date", date.fromisoformat(published).strftime("%Y/%m/%d") if published else ""),
             ("technical_report_institution", INSTITUTION), ("technical_report_number", fields["Number"]),
@@ -60,6 +66,8 @@ def render_paper(template, record, authors, number, year):
         body += f'<p>DOI <a href="https://doi.org/{escape(doi)}">{escape(doi)}</a></p>'
     if fields.get("Abstract"):
         body += f'<h2>Abstract</h2><p>{escape(fields["Abstract"])}</p>'
+    elif record:
+        body += '<p>An abstract is unavailable in the catalogue metadata.</p>'
     if doi and fields.get("File-URL"):
         body += f'<p><a class="button" href="https://doi.org/{escape(doi)}">Access Full Text PDF on Zenodo</a></p>'
     elif not record:
