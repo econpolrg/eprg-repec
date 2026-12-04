@@ -49,8 +49,12 @@ def render_paper(template, record, authors, number, year):
     language = paper_language(record) or HISTORICAL_LANGUAGES.get((number, year), "")
     if not record:
         # The historical catalogue stores these personal names in display order.
-        authors = [(f"{name.rsplit(\x27 \x27, 1)[1]}, {name.rsplit(\x27 \x27, 1)[0]}" if " " in name else name, name, oid)
-                   for _, name, oid in authors]
+        historical_authors = []
+        for _, name, oid in authors:
+            given, _, family = name.rpartition(" ")
+            citation = f"{family}, {given}" if given else name
+            historical_authors.append((citation, name, oid))
+        authors = historical_authors
     tags = [("title", title), *(("author", citation) for citation, _, _ in authors),
             ("publication_date", date.fromisoformat(published).strftime("%Y/%m/%d") if published else ""),
             ("technical_report_institution", INSTITUTION), ("technical_report_number", fields["Number"]),
